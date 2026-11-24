@@ -1,0 +1,92 @@
+\documentclass[12pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\titleformat{\section}{\normalsize\bfseries}{\thesection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{0.6em}{0.2em}
+\setlist{nosep,leftmargin=1.4em}
+\setlength{\parskip}{0.15em}
+\setlength{\parindent}{0pt}
+\renewcommand{\bibsection}{\section*{References}}
+\setlength{\bibsep}{1pt}
+
+\begin{document}
+
+\begin{center}
+{\large\bfseries In-Context System Identification of Physical Dynamics}\\[0.3em]
+\textbf{Team:} [Student 1], [Student 2], [Student 3], [Student 4]
+\end{center}
+
+\section*{Abstract}
+We study in-context learning (ICL) in a setting where the function to be learned is the dynamics of a physical system.
+Following \citet{garg2022}, we train small transformers from scratch on prompts that each come from a different system with randomly drawn hidden parameters, so the model can forecast only by inferring those parameters from trajectory snippets in its context.
+Because the equations are known, we can compute the Bayes-optimal forecast for every prompt and measure how far ICL falls from it as a function of the number of examples $k$ and the forecast horizon $T$.
+We compare ICL with storing the same information in weights (per-system LoRA / test-time training) and in a physics-informed loss (PINN), on identical data.
+A prototype on the damped oscillator already shows near-optimal ICL for small $k$, a gap at large $k$ that grows with horizon, and weight adaptation failing at long horizons; we will extend it to a nonlinear pendulum.
+
+\section{Introduction and Background}
+\textbf{ICL as learning an algorithm.}
+\citet{garg2022} train transformers on prompts of $(x,y)$ pairs from random linear functions and find they match least squares in context.
+\citet{akyurek2022} show such models behave like gradient descent, ridge regression, or exact least squares depending on depth and noise, and \citet{vonoswald2023} construct linear-attention weights that run a gradient step in the forward pass.
+\citet{wang2025} unify softmax attention, linear attention, and state-space models as different solvers of the same in-context regression problem.
+\citet{muller2022} train transformers on samples from a prior so that their predictions approximate the Bayesian posterior predictive.
+
+\textbf{ICL for dynamics and time series.}
+\citet{balim2023} train a transformer across many linear systems and show it matches the Kalman filter on unseen systems in context.
+In-Context Operator Networks~\citep{yang2023icon} learn ODE/PDE solution operators from example pairs in the prompt without weight updates.
+\citet{liu2024} find that pretrained LLMs, given a time series as digits, recover the transition rules of chaotic and stochastic systems with accuracy that scales with context length.
+Time-series foundation models such as Chronos~\citep{ansari2024}, which trains T5-style models on scaled and quantized values, and TimesFM~\citep{das2024}, a decoder-only model pretrained on a large corpus, forecast new series zero-shot from their own history; this is ICL in a loose sense, but on real data where the optimal forecast is unknown.
+
+\textbf{Context vs.\ weights vs.\ physics.}
+LoRA~\citep{hu2021} adapts a frozen model through trainable low-rank updates, and \citet{akyurek2024ttt} show that test-time training on the in-context examples can beat plain ICL on few-shot reasoning.
+\citet{lampinen2025} find that, with matched data, ICL generalizes more flexibly than fine-tuning.
+PINNs~\citep{raissi2019} fit a network to data while penalizing the residual of the governing equation, but \citet{krishnapriyan2021} show the soft physics loss makes optimization hard even on simple problems.
+
+\section{Key Questions}
+\begin{enumerate}[label=\textbf{Q\arabic*.}]
+\item \textbf{How close is ICL to optimal system identification?} How does forecast error depend on $k$ and $T$ relative to the Bayes-optimal forecast? Time-series work~\citep{ansari2024,das2024,liu2024} cannot answer this because the optimum is unknown on real data.
+\item \textbf{One-step vs.\ multi-step.} The model is trained to predict $t{+}1$ but forecasts $T$ steps by feeding back its own outputs. Is the gap to the optimum due to imprecise inference of the dynamics or to compounding during rollout?
+\item \textbf{Context, weights, or physics?} Given the same $k$ snippets, how do ICL, per-system LoRA/test-time training, and a PINN compare, and how does this change with horizon?
+\item \textbf{What does the model represent?} Can the hidden parameters be decoded from its hidden state, i.e.\ does it infer the system or only extrapolate curves?
+\end{enumerate}
+
+\section{Hypotheses}
+\textbf{H1.} On linear dynamics ICL will approach the Bayes-optimal forecast, as in \citet{garg2022,balim2023}: the one-step map $s_{t+1}=M(\theta)s_t$ is linear in the state, although the forecast $M(\theta)^T s_0$ and the map $\theta\mapsto M$ are not.
+\textbf{H2.} The gap will grow with $k$ and $T$ as errors in the inferred dynamics compound.
+\textbf{H3.} ICL will fall further behind the optimum on the nonlinear pendulum.
+\textbf{H4.} Weight adaptation will help short- but not long-horizon forecasts, since it only sees short snippets; PINNs will be competitive only when their parameter fit succeeds~\citep{krishnapriyan2021}.
+
+\textbf{Preliminary evidence.} A prototype on the damped oscillator (3 seeds, ${\sim}0.8$M parameters) supports H1, H2 and H4. Error at $T{=}50$ falls from 0.63 with no context to 0.044 at $k{=}8$, near the Bayes-optimal 0.036, but plateaus at $k{=}32$ (0.041 vs.\ 0.012). A linear probe decodes frequency ($R^2{=}0.94$) but not damping ($R^2{\approx}0$). LoRA improves one-step error but is worse than no adaptation at $T{=}50$, and the PINN does not move its parameters from the prior.
+
+\section{Methods}
+\textbf{Data.} Each prompt is one system with $\theta$ from a uniform prior (oscillator: frequency $\omega\in[1,3]$, damping $\gamma\in[0.05,0.5]$; pendulum: length, damping). The context holds $k\le 32$ noisy snippets from random initial states; the query is a new initial state and its next $T{=}50$ states. Data are generated on the fly.
+
+\textbf{Models and baselines.} The ICL model is a GPT-style transformer trained from scratch with linear read-in/read-out of state vectors, as in \citet{garg2022}, trained on one-step MSE and evaluated by autoregressive rollout; we report training and validation curves for every run. Baselines: (i) Bayes-optimal posterior over a grid of $\theta$, averaging the forecasts of all grid systems; (ii) the best-fitting $\theta$ on the same grid; (iii) per-system LoRA adapters on the frozen ICL model, trained on its snippets and used with empty context; (iv) a per-system PINN with learnable $\theta$ and the ODE residual as a soft loss.
+
+\textbf{Experiments.} (1) Error vs.\ $k$ and $T$ for all methods, with paired confidence intervals over shared test systems and $\ge$3 seeds. (2) Extract the model's implied one-step map by querying basis states, separating inference from rollout error (Q2). (3) Linear and MLP probes for $\theta$ across layers (Q4). (4) Repeat on the pendulum. (5) If time permits, vary model size to find the smallest model that reaches near-optimal ICL.
+
+\textbf{Code and compute.} PyTorch, building on \citet{garg2022}'s setup; SciPy for ODE integration. Each run is 20k steps at batch size 64 on one GPU; the plan is about 3 seeds $\times$ 2 systems $\times$ a few model sizes. [Team: insert GPU and measured time per run.]
+
+\begin{thebibliography}{99}\small
+\bibitem[Akyürek et~al.(2022)]{akyurek2022} E.~Akyürek, D.~Schuurmans, J.~Andreas, T.~Ma, D.~Zhou. What learning algorithm is in-context learning? Investigations with linear models. \emph{ICLR}, 2023.
+\bibitem[Akyürek et~al.(2024)]{akyurek2024ttt} E.~Akyürek et~al. The surprising effectiveness of test-time training for few-shot learning. \emph{ICML}, 2025.
+\bibitem[Ansari et~al.(2024)]{ansari2024} A.~F.~Ansari, L.~Stella, C.~Turkmen, \ldots, D.~C.~Maddix, \ldots, Y.~Wang. Chronos: Learning the language of time series. \emph{TMLR}, 2024.
+\bibitem[Balim et~al.(2023)]{balim2023} H.~Balim, Z.~Du, S.~Oymak, N.~Ozay. Can transformers learn optimal filtering for unknown systems? \emph{IEEE Control Systems Letters}, 2023.
+\bibitem[Das et~al.(2024)]{das2024} A.~Das, W.~Kong, R.~Sen, Y.~Zhou. A decoder-only foundation model for time-series forecasting. \emph{ICML}, 2024.
+\bibitem[Garg et~al.(2022)]{garg2022} S.~Garg, D.~Tsipras, P.~Liang, G.~Valiant. What can transformers learn in-context? A case study of simple function classes. \emph{NeurIPS}, 2022.
+\bibitem[Hu et~al.(2021)]{hu2021} E.~J.~Hu et~al. LoRA: Low-rank adaptation of large language models. \emph{ICLR}, 2022.
+\bibitem[Krishnapriyan et~al.(2021)]{krishnapriyan2021} A.~S.~Krishnapriyan, A.~Gholami, S.~Zhe, R.~M.~Kirby, M.~W.~Mahoney. Characterizing possible failure modes in physics-informed neural networks. \emph{NeurIPS}, 2021.
+\bibitem[Lampinen et~al.(2025)]{lampinen2025} A.~K.~Lampinen et~al. On the generalization of language models from in-context learning and finetuning: a controlled study. \emph{arXiv}, 2025.
+\bibitem[Liu et~al.(2024)]{liu2024} T.~J.~B.~Liu, N.~Boullé, R.~Sarfati, C.~J.~Earls. LLMs learn governing principles of dynamical systems, revealing an in-context neural scaling law. \emph{EMNLP}, 2024.
+\bibitem[Müller et~al.(2022)]{muller2022} S.~Müller, N.~Hollmann, S.~Pineda~Arango, J.~Grabocka, F.~Hutter. Transformers can do Bayesian inference. \emph{ICLR}, 2022.
+\bibitem[Raissi et~al.(2019)]{raissi2019} M.~Raissi, P.~Perdikaris, G.~E.~Karniadakis. Physics-informed neural networks. \emph{J.\ Comput.\ Phys.}, 378:686--707, 2019.
+\bibitem[von Oswald et~al.(2023)]{vonoswald2023} J.~von Oswald et~al. Transformers learn in-context by gradient descent. \emph{ICML}, 2023.
+\bibitem[Wang et~al.(2025)]{wang2025} K.~A.~Wang, J.~Shi, E.~B.~Fox. Test-time regression: a unifying framework for designing sequence models with associative memory. \emph{JMLR}, 27(169), 2026.
+\bibitem[Yang et~al.(2023)]{yang2023icon} L.~Yang, S.~Liu, T.~Meng, S.~J.~Osher. In-context operator learning with data prompts for differential equation problems. \emph{PNAS}, 120(39), 2023.
+\end{thebibliography}
+
+\end{document}

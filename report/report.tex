@@ -1,0 +1,441 @@
+\documentclass{article}
+% NeurIPS style: put neurips_2025.sty (from the NeurIPS website) in this folder.
+% Without it the file compiles with a close fallback layout.
+\IfFileExists{neurips_2025.sty}{\usepackage[preprint]{neurips_2025}}{%
+  \usepackage[margin=1in]{geometry}\usepackage[numbers,sort&compress]{natbib}}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,decorations.pathreplacing}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\tbd}[1]{\textcolor{red}{[#1]}}
+\graphicspath{{../results/}}
+
+\title{In-Context System Identification of Physical Dynamics\\[0.3em]
+\large Report v1: oscillator MVP and plan}
+
+\author{%
+  \tbd{Student 1, Student 2, Student 3, Student 4}\\
+  CS 182\\
+  Code: \url{https://github.com/OWNER/icl-dynamics} \tbd{replace with the public link}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We train a 0.8M-parameter transformer from scratch to forecast damped oscillators whose
+frequency $\omega$ and damping $\gamma$ are hidden. The model must infer them from $k$
+noisy trajectory snippets in its prompt. Because the generating process is known, a
+Bayes-optimal forecast can be computed, so the gap between in-context learning (ICL) and
+the optimum is measurable. In a first run (3 seeds, 128 test systems per $k$), ICL's
+50-step forecast error falls from 0.63 with no context to 0.044 at $k=8$, close to a
+grid-based Bayes baseline (0.036). It then plateaus (0.041 at $k=32$) while the baseline
+keeps improving (0.012). A linear probe recovers $\omega$ from the model's hidden state
+($R^2=0.94$) but not $\gamma$ ($R^2\approx0$). Per-system LoRA and a PINN given the same
+snippets did worse than ICL at long horizons, but neither was tuned and the PINN never
+moved its parameters from the prior. We discuss what limits these results, mainly an
+approximate Bayes baseline, a small test set and untuned baselines, and give the plan for
+the final report.
+\end{abstract}
+
+% ===================================================================
+\section{Introduction}
+
+In-context learning (ICL) lets a trained network solve a new task from examples in its
+prompt, without weight updates. Controlled studies of ICL usually use synthetic function
+classes where the optimal predictor is known, such as linear regression
+\citep{garg2022,akyurek2023}. We ask the same questions in a setting with more structure.
+The ``function'' is the dynamics of a physical system, and the forecast is made by feeding
+the model's own predictions back in, so errors in the inferred dynamics compound over the
+horizon. Because the equations are known, the Bayes-optimal forecast can be computed for
+every prompt, and ``how good is ICL?'' becomes a measurable gap.
+
+We study four questions.
+\textbf{Q1}: how close is ICL to the optimal forecast, as a function of the number of
+snippets $k$ and the forecast step $h$?
+\textbf{Q2}: is the remaining gap caused by imprecise inference of the dynamics, or by
+errors compounding during rollout?
+\textbf{Q3}: given the same snippets, how does ICL compare with storing them in weights
+(per-system LoRA) or in a physics-informed loss (PINN)?
+\textbf{Q4}: can the hidden parameters be decoded from the model's hidden state?
+
+This report covers the oscillator MVP (Section~\ref{sec:results}), its limitations, and
+the plan for the final version (Section~\ref{sec:plan}). Q2 and the nonlinear pendulum have
+not been run yet.
+
+% ===================================================================
+\section{Related work}
+
+\paragraph{ICL as learning an algorithm.}
+\citet{garg2022} train transformers on prompts of $(x,y)$ pairs from random linear
+functions and find that they match least squares in context. \citet{akyurek2023} show such
+models behave like gradient descent, ridge regression or exact least squares, depending on
+depth and noise. \citet{vonoswald2023} construct linear-attention weights that take a
+gradient step in the forward pass. \citet{wang2026} cast softmax attention, linear
+attention and state-space models as different solvers of the same in-context regression
+problem. \citet{muller2022} train on samples from a prior so that predictions approximate
+the posterior predictive. We reuse this recipe (from-scratch training on a known prior, a
+Bayes reference), but the target is a dynamical system and the output is a multi-step
+rollout.
+
+\paragraph{ICL for dynamics.}
+The closest work is \citet{balim2023}. They train a transformer across many linear systems
+and show it matches the Kalman filter on unseen ones. Theirs is a one-step filtering task
+whose optimum is known. We differ in three ways. We forecast many steps ahead by feeding
+back the model's own outputs, so compounding is part of the question (Q2). We compare with
+weight-based and physics-based adaptation on the same data (Q3). And we probe what the
+model represents against the best achievable decoding (Q4). In-Context Operator Networks
+\citep{yang2023icon} learn ODE and PDE solution operators from example pairs in the
+prompt. \citet{liu2024} show pretrained LLMs infer the transition rules of dynamical
+systems from digit strings. Time-series foundation models such as Chronos
+\citep{ansari2024} and TimesFM \citep{das2024} forecast new series zero-shot from their
+history. In all of these the data are real or the optimum is not computed, so the gap to
+optimal cannot be measured.
+
+\paragraph{Context vs.\ weights vs.\ physics.}
+LoRA \citep{hu2022} adapts a frozen model through low-rank weight updates.
+\citet{akyurek2025ttt} show that test-time training on the in-context examples can beat
+plain ICL on few-shot reasoning. \citet{lampinen2025} find that, with matched data, ICL
+generalizes more flexibly than fine-tuning. PINNs \citep{raissi2019} fit a network while
+penalising the residual of the governing equation, but this soft constraint makes
+optimisation hard even on simple problems \citep{krishnapriyan2021}.
+
+\paragraph{What is new here, in one sentence.}
+We aim to measure how far in-context forecasting of physical dynamics falls from an exact
+Bayes-optimal forecaster, and compare it with weight- and physics-based adaptation that
+uses the same snippets.
+
+% ===================================================================
+\section{Setup}
+\label{sec:setup}
+
+\paragraph{System.} The state is $s=(x,\dot x)\in\R^2$ and the hidden parameters are
+$\theta=(\omega,\gamma)\sim\mathcal U[1,3]\times\mathcal U[0.05,0.5]$, with
+\begin{equation}
+\ddot x + 2\gamma\dot x + \omega^2 x = 0 .
+\label{eq:osc}
+\end{equation}
+Sampling at $\Delta t=0.1$ gives the exact one-step map $s_{t+1}=M_\theta s_t$ with
+$M_\theta=\exp(A_\theta\Delta t)$ and
+$A_\theta=\bigl(\begin{smallmatrix}0&1\\-\omega^2&-2\gamma\end{smallmatrix}\bigr)$.
+The map is linear in the state, but the forecast $M_\theta^h s_0$ and the map
+$\theta\mapsto M_\theta$ are not linear in $\theta$.
+
+\paragraph{Prompts.} A prompt is one system. It contains $k\in\{0,\dots,32\}$ context
+snippets $y_j=(y_{j,0},\dots,y_{j,L-1})$ of $L=4$ states each, with
+$y_{j,t}=M_\theta^t s_{j,0}+\varepsilon_{j,t}$, $s_{j,0}\sim\N(0,I)$ and
+$\varepsilon\sim\N(0,\sigma^2I)$, $\sigma=0.1$. The query is a new noisy initial state
+$\tilde s_0=s_0+\varepsilon$. The task is to forecast $s_1,\dots,s_H$ with $H=50$
+($5$ time units, which is $0.8$ to $2.4$ periods). Every state becomes one token
+$(y,b)\in\R^3$; the flag $b=1$ marks the first state of each snippet and of the query
+(Figure~\ref{fig:tokens}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[tok/.style={draw,minimum width=0.9cm,minimum height=0.55cm,font=\scriptsize},
+                    st/.style={tok,fill=blue!12}, q/.style={tok,fill=orange!20}, p/.style={tok,dashed}]
+\foreach \i/\lab/\sty in {0/{$y_{1,0}$}/st,1/{$y_{1,1}$}/tok,2/{$y_{1,2}$}/tok,3/{$y_{1,3}$}/tok,
+                         4/{$y_{2,0}$}/st,5/{$y_{2,1}$}/tok,6/{$\cdots$}/tok,7/{$y_{k,3}$}/tok,
+                         8/{$\tilde s_0$}/q,9/{$\hat s_1$}/p,10/{$\hat s_2$}/p,11/{$\cdots$}/p}
+  \node[\sty] (t\i) at (1.0*\i,0) {\lab};
+\draw[decorate,decoration={brace,amplitude=4pt}] (-0.45,0.4) -- (3.45,0.4) node[midway,above=3pt,font=\scriptsize] {snippet 1 ($L=4$ states)};
+\draw[decorate,decoration={brace,amplitude=4pt}] (3.55,0.4) -- (7.45,0.4) node[midway,above=3pt,font=\scriptsize] {snippets $2..k$};
+\draw[decorate,decoration={brace,amplitude=4pt}] (7.55,0.4) -- (11.45,0.4) node[midway,above=3pt,font=\scriptsize] {query, then rollout};
+\node[font=\scriptsize,anchor=west] at (-0.45,-1.15) {shaded: flag $b=1$ (start of a snippet or query); dashed: model predictions fed back as tokens ($b=0$)};
+\draw[->,red!70!black] (t3.south) to[bend right=50] node[below=-1pt,font=\tiny,text=red!70!black]{no loss} (t4.south);
+\end{tikzpicture}
+\caption{One prompt. Each token is a noisy state plus a start flag. Training predicts every
+next state with teacher forcing, except across snippet boundaries (red), where the next
+state is a fresh random initial condition. At test time the model forecasts by appending
+its own predictions.}
+\label{fig:tokens}
+\end{figure}
+
+% ===================================================================
+\section{Methods}
+\label{sec:methods}
+This section describes the MVP exactly as run.
+
+\paragraph{ICL transformer.} A GPT-style decoder: pre-LayerNorm, causal softmax
+attention, GELU MLP, learned positional embeddings, with linear read-in $\R^3\to\R^d$ and
+read-out $\R^d\to\R^2$ as in \citet{garg2022}. It is trained on the one-step loss
+\begin{equation}
+\mathcal L=\frac{1}{|\mathcal T|}\sum_{t\in\mathcal T}\frac12\lVert f_\phi(\text{tokens}_{\le t})-y_{t+1}\rVert^2 ,
+\end{equation}
+where $\mathcal T$ skips the last token of each snippet and the last token of the prompt.
+A fresh batch is drawn at every step, with $k\sim\mathcal U\{0,\dots,32\}$. At test time
+the model forecasts by autoregressive rollout.
+
+\paragraph{Bayes baseline (MVP).} On a $100\times100$ grid $\{\theta_g\}$ over the prior,
+the MVP weights each grid point by its one-step residual,
+\begin{equation}
+w_g\propto\exp\Bigl(-\frac{1}{\tau\sigma^2}\sum_{j,t}\lVert y_{j,t+1}-M_{\theta_g}y_{j,t}\rVert^2\Bigr),\quad\tau=4,
+\qquad \hat s_h=\sum_g w_g M_{\theta_g}^h\tilde s_0 .
+\label{eq:mvpbayes}
+\end{equation}
+This is a heuristic. It treats consecutive noisy pairs as independent, although each noisy
+state appears in two pairs, and $\tau$ was set by hand.
+
+\paragraph{Best fit (LS).} $\hat\theta=\arg\min_g$ of the residual in
+Eq.~\eqref{eq:mvpbayes}, then simulate from $\tilde s_0$.
+
+\paragraph{Per-system LoRA (MVP).} For each test system, rank-4 adapters
+$W\mapsto W+B_iA_i$ on the attention input and output projections of the frozen ICL
+model. They are trained with Adam (lr $10^{-3}$, 200 steps) on the one-step loss over the
+system's snippets, each fed as its own empty-context prompt. For $k\ge2$ the last snippet
+is held out, and each system keeps the step with the lowest held-out loss, including step
+0 (no adaptation). The adapted model then forecasts with an empty context.
+
+\paragraph{PINN (MVP).} Each system gets a network
+$x_\phi(t;s_0)=x_0+v_0t+t^2\,\mathrm{MLP}_\phi(t/(H\Delta t),s_0)$, which meets the
+initial condition by construction, plus learnable $\log\omega$, $\log\gamma$ initialised at
+the prior mean. The loss is the data MSE on the snippets plus the mean squared residual of
+Eq.~\eqref{eq:osc} at 128 random times per step. In the MVP, 75\% of the residual points
+start from the query state and 25\% from random states, so none were tied to the
+snippets that carry information about $\theta$.
+
+\paragraph{Probe.} A ridge regression ($\lambda=10^{-2}$) from the final hidden state at
+the query token to $(\omega,\gamma)$, trained on 75\% of 2048 prompts and tested on the
+rest.
+
+\paragraph{Evaluation (MVP).} For each $k$, 128 test systems are drawn with their own seed
+($777+k$). The error at step $h$ is $e_h=\tfrac12\lVert\hat s_h-s_h\rVert^2$ against the
+noise-free state, averaged over systems. Error bars are $\pm1.96$ standard errors. For ICL
+and LoRA they are taken across the 3 seed means; for the other methods, across the 128
+systems. These two kinds of error bar are not comparable, and with 3 seeds the normal
+approximation understates the interval (a $t$ value of 4.30 would be correct). We will
+fix both (Section~\ref{sec:plan}). Error axes are
+logarithmic because errors span two orders of magnitude; the $k$ axis is categorical.
+
+% ===================================================================
+\section{Hyperparameters}
+\label{sec:hparams}
+
+\begin{table}[h]
+\centering\small
+\caption{All settings used in the MVP. ``Untuned'' marks values that have not been
+justified by an experiment yet; we plan to tune them on held-out systems
+(Section~\ref{sec:plan}).}
+\label{tab:hparams}
+\begin{tabular}{@{}p{2.6cm}p{4.6cm}p{6.2cm}@{}}
+\toprule
+Setting & Value & Justification \\
+\midrule
+$\Delta t$, $L$, $H$, $\sigma$ & 0.1, 4, 50, 0.1 & horizon spans 0.8--2.4 periods; noise is 10\% of state scale \\
+Prior on $\omega$, $\gamma$ & $\mathcal U[1,3]$, $\mathcal U[0.05,0.5]$ & under- to moderately damped \\
+$k$ in training & $\mathcal U\{0,\dots,32\}$ & covers every evaluated $k$ \\
+Model & $d{=}128$, 4 layers, 4 heads, 0.83M params & scaled-down \citet{garg2022} (they use 12 layers, $d{=}256$) for a 2-d state; untuned \\
+Optimiser & AdamW, lr $3{\times}10^{-4}$, wd 0.01, clip 1.0 & common GPT defaults; untuned \\
+Schedule & 500 warm-up steps, cosine to 0 & common default \\
+Steps, batch & 20k, 64 & compute budget; loss levels off (Fig.~\ref{fig:train}) \\
+Seeds & 3 & minimum for a spread; spread is small (Fig.~\ref{fig:train}) \\
+Bayes grid & $100\times100$, $\tau=4$ & $\tau$ set by hand; see Section~\ref{sec:plan} \\
+LoRA & rank 4, qkv+proj, Adam $10^{-3}$, 200 steps & untuned \\
+PINN & width 64, Adam $3{\times}10^{-3}$, 3000 steps, $w_{\text{phys}}{=}1$ & untuned \\
+Probe & ridge, $\lambda=10^{-2}$, 2048 prompts & standard \\
+Test systems & 128 per $k$ & small; to be increased \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===================================================================
+\section{MVP results}
+\label{sec:results}
+
+\paragraph{Training.} Figure~\ref{fig:train} shows training and validation loss for the
+three seeds. They coincide because every batch is fresh data, so the model cannot
+overfit. Both level off near $1.3\times10^{-2}$. The floor is $\sigma^2=10^{-2}$, because
+the targets are noisy. The validation curve pools four values of $k$, so it cannot show
+whether large-$k$ prompts are still improving at 20k steps; we will log validation loss
+for each $k$ separately.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.48\linewidth]{mvp/training_curves.png}
+\caption{One-step training and validation MSE for the three seeds (log scale). Validation
+uses fixed prompts with $k\in\{0,2,8,32\}$, pooled.}
+\label{fig:train}
+\end{figure}
+
+\paragraph{Q1: gap to the optimum.} Figure~\ref{fig:err} shows forecast error against $k$
+for three horizons. One-step error (left) reaches the noise-limited level by $k=2$ for
+both ICL and Bayes. At step 50 (right), ICL error falls from 0.63 with no context to 0.044
+at $k=8$, close to the MVP Bayes baseline's 0.036. Beyond that it plateaus: 0.039 at
+$k=16$ and 0.041 at $k=32$, while Bayes keeps improving. Figure~\ref{fig:heat} shows the
+same ratio at every horizon. The gap opens at large $k$ and grows with the horizon. At
+$k=4$, ICL looks slightly \emph{better} than Bayes (blue band). An optimal baseline cannot
+be beaten on average, so either the baseline is not actually optimal (its likelihood,
+Eq.~\eqref{eq:mvpbayes}, is a heuristic) or 128 systems are too few to resolve differences
+this small. The wide Bayes error bars in Figure~\ref{fig:err} suggest sampling noise is
+substantial; we have not yet separated the two causes. At $k=0$ ICL is 1.9$\times$ worse than Bayes at step
+50: with no context the optimal forecast decays toward the prior mean, while the model
+keeps oscillating.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{mvp/error_vs_k.png}
+\caption{MVP: squared forecast error at steps 1, 10 and 50 against the number of context
+snippets $k$ (128 test systems per $k$; categorical $k$ axis, log $y$ axis). Error bars are
+$\pm1.96$ SE. For ICL and LoRA they are across 3 seeds; for the other methods, across test
+systems. They are therefore not directly comparable. \texttt{bayes} is the heuristic
+likelihood of Eq.~\eqref{eq:mvpbayes}.}
+\label{fig:err}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.6\linewidth]{mvp/icl_vs_bayes_heatmap.png}
+\caption{MVP: $\log_{10}$ of ICL error over Bayes error, at every forecast step (x) and
+$k$ (y). Red means ICL is worse. Each cell averages 3 seeds and 128 systems.}
+\label{fig:heat}
+\end{figure}
+
+\paragraph{Q3: context vs.\ weights vs.\ physics.} LoRA improves one-step error once
+$k\ge4$ (0.041 with no adaptation, down to 0.017 at $k=32$). But at step 50 it is worse
+than no adaptation for $k\in\{4,8,32\}$ (e.g.\ 0.93 at $k=4$ vs.\ 0.63), and worse than ICL
+for every $k\ge1$. Its adapters see only 4-step
+snippets at positions 0--3, yet must forecast 50 steps at positions they never trained on.
+The PINN's step-50 error (0.15--0.39) beats LoRA and ICL without context, but it is far
+behind ICL once $k\ge2$. Figure~\ref{fig:param} (left) explains why: the PINN's
+$\omega$ and $\gamma$ errors stay at the prior's error for every $k$, so it never used the
+snippets to identify the system. Neither baseline was tuned, so neither comparison is
+fair yet.
+
+\paragraph{Q4: what the model represents.} A linear probe on the query token decodes
+$\omega$ well, with $R^2$ rising from 0.70 at $k=1$ to 0.94 at $k=32$, but not $\gamma$,
+which stays at $R^2\approx0$ for every $k$ (Figure~\ref{fig:param}, right). The best-fit and
+Bayes baselines also recover $\gamma$ much less precisely than $\omega$ (for $k\ge2$,
+median relative error of roughly 15--60\% for $\gamma$ vs.\ under 6\% for $\omega$). So a low probe score could mean either that the model does not
+represent damping or that damping is hard to identify from short snippets. Comparing the
+probe against the best achievable decoding will tell these apart (Section~\ref{sec:plan}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{mvp/parameters.png}
+\caption{MVP. Left: median relative error of the recovered parameters for best fit (LS),
+Bayes and PINN (error bars: $\pm1.96\,$SD$/\sqrt n$, a rough guide rather than a CI for
+the median). Right: test $R^2$ of a linear probe on the ICL hidden state, mean $\pm1.96$
+SE over 3 seeds.}
+\label{fig:param}
+\end{figure}
+
+% ===================================================================
+\section{Discussion}
+
+\paragraph{What we learned so far.} ICL on the oscillator gets close to optimal forecasts
+for a moderate amount of context. It stops improving after about 8 snippets, while the
+baseline keeps improving, and the shortfall grows with the horizon. The probe suggests a
+hypothesis to test: the model represents frequency but not damping, and errors in the
+decay rate are the kind that grow with the horizon.
+
+\paragraph{How controlled are the comparisons?} Methods at the same $k$ share test
+systems, but each $k$ used different systems, so trends across $k$ include sampling
+noise. The comparison of ICL with LoRA and PINN is not controlled yet: neither baseline
+was tuned, and LoRA saw one snippet fewer than ICL because of its held-out snippet. One
+confound is inherent to weight-based adaptation from snippets: LoRA learns only from
+4-step snippets at early positions. We will report it rather than remove it.
+
+\paragraph{Negative results and limitations.} LoRA hurts long-horizon forecasts. The MVP
+PINN failed to identify the system at all. Error bars in the MVP figures mix two
+definitions. Only one system has been run, on 128 test systems per $k$, with a Bayes
+baseline that is a heuristic rather than exact; all ICL-vs-Bayes ratios above should be
+read with that in mind.
+
+% ===================================================================
+\section{Plan for the final report}
+\label{sec:plan}
+
+\begin{enumerate}
+\item \textbf{Exact Bayes reference.} Integrating out each snippet's unknown initial state
+gives an exact Gaussian likelihood,
+$p(y_j\mid\theta)=\N(y_j;0,A_\theta A_\theta^\top+\sigma^2I)$ with
+$A_\theta=[I;M_\theta;M_\theta^2;M_\theta^3]$, and the posterior-mean forecast
+$\bigl(\sum_g w_gM_{\theta_g}^h\bigr)\tilde s_0/(1+\sigma^2)$. This replaces
+Eq.~\eqref{eq:mvpbayes} and removes the hand-set $\tau$.
+\item \textbf{Larger, paired evaluation.} One test set of about 2000 systems shared by all
+$k$ (the context for $k$ is the first $k$ of 32 snippets) and all methods, with 95\%
+bootstrap CIs over systems after averaging seeds, and seed spread shown separately.
+\item \textbf{Fair baselines.} Tune LoRA (rank, learning rate, steps, adapted layers) and
+the PINN on held-out systems, and give LoRA the same $k$ snippets as ICL. Rework the PINN
+so that physics points sit where the data are, since it currently never leaves the prior.
+\item \textbf{Q2.} Compare the autoregressive rollout with iterating the model's one-step
+map at a fixed context, and with an affine map read off the model.
+\item \textbf{Q4.} Linear and MLP probes at every layer, compared with the $R^2$ of the
+exact posterior mean, the best any probe can do.
+\item \textbf{Pendulum.} The same pipeline for $\ddot x+2\gamma\dot x+\omega^2\sin x=0$.
+\item \textbf{If time permits:} vary model size to test whether the large-$k$ plateau is a
+capacity limit.
+\end{enumerate}
+
+% ===================================================================
+\small
+\begin{thebibliography}{99}
+\bibitem[Aky{\"u}rek et~al.(2023)]{akyurek2023} E.~Aky{\"u}rek, D.~Schuurmans, J.~Andreas, T.~Ma, D.~Zhou. What learning algorithm is in-context learning? Investigations with linear models. \emph{ICLR}, 2023.
+\bibitem[Aky{\"u}rek et~al.(2025)]{akyurek2025ttt} E.~Aky{\"u}rek et~al. The surprising effectiveness of test-time training for few-shot learning. \emph{ICML}, 2025.
+\bibitem[Ansari et~al.(2024)]{ansari2024} A.~F.~Ansari et~al. Chronos: Learning the language of time series. \emph{TMLR}, 2024.
+\bibitem[Balim et~al.(2023)]{balim2023} H.~Balim, Z.~Du, S.~Oymak, N.~Ozay. Can transformers learn optimal filtering for unknown systems? \emph{IEEE Control Systems Letters}, 2023.
+\bibitem[Das et~al.(2024)]{das2024} A.~Das, W.~Kong, R.~Sen, Y.~Zhou. A decoder-only foundation model for time-series forecasting. \emph{ICML}, 2024.
+\bibitem[Garg et~al.(2022)]{garg2022} S.~Garg, D.~Tsipras, P.~Liang, G.~Valiant. What can transformers learn in-context? A case study of simple function classes. \emph{NeurIPS}, 2022.
+\bibitem[Hu et~al.(2022)]{hu2022} E.~J.~Hu et~al. LoRA: Low-rank adaptation of large language models. \emph{ICLR}, 2022.
+\bibitem[Krishnapriyan et~al.(2021)]{krishnapriyan2021} A.~S.~Krishnapriyan, A.~Gholami, S.~Zhe, R.~M.~Kirby, M.~W.~Mahoney. Characterizing possible failure modes in physics-informed neural networks. \emph{NeurIPS}, 2021.
+\bibitem[Lampinen et~al.(2025)]{lampinen2025} A.~K.~Lampinen et~al. On the generalization of language models from in-context learning and finetuning: a controlled study. \emph{arXiv}, 2025.
+\bibitem[Liu et~al.(2024)]{liu2024} T.~J.~B.~Liu, N.~Boull{\'e}, R.~Sarfati, C.~J.~Earls. LLMs learn governing principles of dynamical systems, revealing an in-context neural scaling law. \emph{EMNLP}, 2024.
+\bibitem[M{\"u}ller et~al.(2022)]{muller2022} S.~M{\"u}ller, N.~Hollmann, S.~Pineda~Arango, J.~Grabocka, F.~Hutter. Transformers can do Bayesian inference. \emph{ICLR}, 2022.
+\bibitem[Raissi et~al.(2019)]{raissi2019} M.~Raissi, P.~Perdikaris, G.~E.~Karniadakis. Physics-informed neural networks. \emph{J.\ Comput.\ Phys.}, 378:686--707, 2019.
+\bibitem[von Oswald et~al.(2023)]{vonoswald2023} J.~von Oswald et~al. Transformers learn in-context by gradient descent. \emph{ICML}, 2023.
+\bibitem[Wang et~al.(2026)]{wang2026} K.~A.~Wang, J.~Shi, E.~B.~Fox. Test-time regression: a unifying framework for designing sequence models with associative memory. \emph{JMLR}, 27(169):1--41, 2026.
+\bibitem[Yang et~al.(2023)]{yang2023icon} L.~Yang, S.~Liu, T.~Meng, S.~J.~Osher. In-context operator learning with data prompts for differential equation problems. \emph{PNAS}, 120(39), 2023.
+\end{thebibliography}
+\normalsize
+
+\appendix
+\section{MVP numbers}
+\label{app:numbers}
+\begin{table}[h]
+\centering\small
+\caption{MVP squared forecast error (mean over 3 seeds for ICL and LoRA, and over 128 test systems per $k$), and linear-probe $R^2$ (mean over 3 seeds).}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+$k$ & 0 & 1 & 2 & 4 & 8 & 16 & 32 \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{step 1}}\\
+ICL & 0.041 & 0.020 & 0.013 & 0.012 & 0.011 & 0.011 & 0.012 \\
+Bayes (MVP) & 0.041 & 0.020 & 0.012 & 0.011 & 0.011 & 0.011 & 0.011 \\
+LS & 0.042 & 0.031 & 0.013 & 0.012 & 0.011 & 0.011 & 0.011 \\
+LoRA & 0.041 & 0.061 & 0.049 & 0.034 & 0.027 & 0.020 & 0.017 \\
+PINN & 0.070 & 0.098 & 0.086 & 0.084 & 0.065 & 0.075 & 0.067 \\
+\multicolumn{8}{@{}l}{\emph{step 10}}\\
+ICL & 0.353 & 0.135 & 0.053 & 0.041 & 0.021 & 0.021 & 0.017 \\
+Bayes (MVP) & 0.281 & 0.123 & 0.055 & 0.040 & 0.018 & 0.016 & 0.010 \\
+LS & 0.359 & 0.236 & 0.078 & 0.048 & 0.021 & 0.017 & 0.011 \\
+LoRA & 0.353 & 0.405 & 0.328 & 0.311 & 0.207 & 0.171 & 0.186 \\
+PINN & 0.374 & 0.675 & 0.539 & 0.575 & 0.374 & 0.423 & 0.390 \\
+\multicolumn{8}{@{}l}{\emph{step 50}}\\
+ICL & 0.629 & 0.250 & 0.169 & 0.100 & 0.044 & 0.039 & 0.041 \\
+Bayes (MVP) & 0.335 & 0.185 & 0.160 & 0.093 & 0.036 & 0.023 & 0.012 \\
+LS & 0.544 & 0.409 & 0.252 & 0.147 & 0.041 & 0.025 & 0.013 \\
+LoRA & 0.629 & 0.435 & 0.587 & 0.926 & 0.685 & 0.545 & 0.777 \\
+PINN & 0.331 & 0.309 & 0.393 & 0.334 & 0.218 & 0.153 & 0.253 \\
+\midrule
+probe $R^2$ $\omega$ & -0.11 & 0.70 & 0.80 & 0.84 & 0.88 & 0.92 & 0.94 \\
+probe $R^2$ $\gamma$ & -0.03 & -0.03 & -0.04 & -0.06 & -0.01 & -0.03 & 0.02 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reproducing}
+MVP figures (Section~\ref{sec:results}) come from the original code, tagged \texttt{mvp}
+in the repository (\texttt{python models.py --seed 0/1/2}, then \texttt{python
+analysis.py}).
+
+\end{document}

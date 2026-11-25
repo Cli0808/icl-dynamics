@@ -1,10 +1,10 @@
 \documentclass{article}
 \PassOptionsToPackage{numbers,sort&compress}{natbib}
-\usepackage[preprint]{neurips_2025}
+\usepackage[preprint]{neurips_2026}
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
-\usepackage{hyperref}
+\usepackage[hidelinks]{hyperref}
 \usepackage{url}
 \usepackage{booktabs}
 \usepackage{amsfonts,amsmath,amssymb}
@@ -23,9 +23,9 @@
 \title{How Close Is In-Context Learning to Optimal System Identification?\\A Controlled Study on Damped Oscillators}
 
 \author{%
-  [Student 1] \quad [Student 2] \quad [Student 3] \quad [Student 4]\\
+  Kaushik Madapati \quad Caesar Li \quad Rene Arturo Villarreal \quad Johan Xiao Phan\\
   CS 182/282A, UC Berkeley\\
-  \texttt{\{...\}@berkeley.edu}
+  Code: \url{https://github.com/Cli0808/icl-dynamics}
 }
 
 \begin{document}
@@ -40,7 +40,7 @@ By extracting the one-step map the model applies, we split this gap into parts.
 For tiny contexts it comes from the one-step training objective, which cannot express the posterior-averaged multi-step forecast.
 For long contexts it comes from inference: the model's map stops improving after $k\approx16$.
 Linear probes and the parameters implied by the model's own map agree that it infers the frequency nearly optimally but does not infer the damping, even when the context determines it.
-Moving the snippets from the context into LoRA adapters makes 50-step forecasts worse than no adaptation, and the physics-informed network fails to identify the system.
+Moving the snippets from the context into LoRA adapters gives 50-step forecasts no better than using no context at all, and the physics-informed network, as implemented, fails to identify the system.
 \end{abstract}
 
 \section{Introduction}
@@ -64,9 +64,10 @@ This lets us ask four questions on the same test systems:
 \begin{itemize}
 \item A testbed for in-context learning of dynamics with an exact Bayes-optimal reference: we derive the likelihood of noisy snippets with the unknown initial states integrated out (Section~\ref{sec:bayes}), and show that a simpler residual-based likelihood would have overstated how close the model is to optimal.
 \item A way to separate multi-step forecast error into the cost of the one-step objective, the error in inferring the dynamics, and the effect of the rollout, by measuring the one-step map the model applies (Section~\ref{sec:decomp}).
-\item Findings on the damped oscillator, with 3 seeds and 1{,}024 shared test systems (Section~\ref{sec:results}): the model is near-optimal one step ahead; its long-horizon gap for small contexts is a property of the training objective, and for long contexts a failure to infer the damping, which the model never represents although the context determines it; and in-context learning beats both per-system LoRA and a PINN.
+\item Findings on the damped oscillator, with 3 seeds and 1{,}024 shared test systems (Section~\ref{sec:results}): the model is near-optimal one step ahead; its long-horizon gap for small contexts is a property of the training objective, and for long contexts a failure to infer the damping, which neither a linear probe nor the model's implied map recovers although the context determines it; and in-context learning beats our per-system LoRA and PINN baselines, neither of which is tuned yet.
 \end{itemize}
 This is a draft (V1).
+Relative to our proposal and its prototype, we replaced a residual-based likelihood with the exact one (Section~\ref{sec:bayes}), increased the test set from 128 to 1{,}024 shared systems per $k$, switched to $t$-intervals across seeds, and added the implied-map decomposition (proposal Q2) and layer-wise probes with a Bayes ceiling (Q4).
 The oscillator study is complete; the nonlinear pendulum, multi-step training objectives and a model-size sweep are in progress and marked \inprogress{like this}.
 
 \section{Related work}
@@ -83,7 +84,7 @@ Deeper models can do better than first-order methods: \citet{fu2024} find that t
 \citet{bai2023} show that one transformer can implement several estimators and select among them in context.
 These mechanisms are found in small models trained on synthetic prompts; \citet{shen2024} argue that pretrained language models do not behave like gradient descent, so the synthetic results should not be read as a description of large models.
 Our work keeps the synthetic, from-scratch setting, but replaces $f(x)$ by the time evolution of a physical system.
-The difference matters: the next-state map $s\mapsto M(\theta)s$ is linear in the state, as in in-context linear regression, but the multi-step forecast $M(\theta)^T s_0$ is a polynomial of degree $T$ in the estimated map, and the map is a nonlinear function of the physical parameters $\theta$.
+The difference matters: the next-state map $s\mapsto M(\theta)s$ is linear in the state, as in in-context linear regression, but the $h$-step forecast $M(\theta)^h s_0$ is a polynomial of degree $h$ in the estimated map, and the map is a nonlinear function of the physical parameters $\theta$.
 
 \paragraph{In-context learning as Bayesian inference.}
 A second line of work views in-context learning as approximate posterior inference over the latent task.
@@ -95,12 +96,8 @@ The physical setting allows the same comparison when the optimal predictor is no
 For dynamics there is a second subtlety: a model trained on one-step targets learns the one-step posterior predictive, and rolling it out does not produce the multi-step posterior predictive (Section~\ref{sec:decomp}).
 
 \paragraph{Sequence layers as in-context regression.}
-\citet{wang2025} show that softmax attention, linear attention and state-space layers can be derived as different solvers of one regression problem posed over the keys and values in context, which unifies much of the recent architecture literature.
-Several new layers are designed from this view: Gated DeltaNet~\citep{yang2025gdn} updates a fixed-size state with a delta-rule (online least-squares) step, and test-time-training layers~\citep{sun2024ttt} take a gradient step on a self-supervised loss per token.
-Synthetic in-context tasks are used to separate these architectures.
-On associative recall, attention clearly outperforms efficient recurrent models~\citep{arora2024zoology}, while in-context linear regression does not separate them as clearly.
-\citet{bondaschi2025} show that a single-layer Mamba~\citep{gu2023mamba} learns the Bayes-optimal (Laplace-smoothing) predictor for Markov chains in context.
-We use a standard softmax transformer in this report; the dynamics task is a natural candidate for comparing these layers, because the optimal estimator is known and requires accumulating second-moment statistics of the context (Section~\ref{sec:bayes}), which a fixed-size recurrent state can hold exactly.
+\citet{wang2025} derive softmax attention, linear attention and state-space layers as different solvers of one regression problem over the keys and values in context.
+We use a standard softmax transformer; because the optimal estimator here only needs second-moment statistics of the context (Section~\ref{sec:bayes}), the task is a natural testbed for comparing these layers in future work.
 
 \paragraph{In-context learning of dynamical systems.}
 The closest work to ours trains transformers across many dynamical systems.
@@ -129,8 +126,8 @@ To ask what the model represents we use linear probes~\citep{alain2016}: a regre
 A probe's accuracy can reflect the probe's capacity rather than the representation~\citep{hewitt2019}; we use linear probes with a held-out test split and compare their accuracy to the best possible accuracy of \emph{any} function of the prompt, the Bayes posterior mean.
 
 \paragraph{When does in-context learning appear?}
-In-context learning in language models is linked to induction heads, which form abruptly during training~\citep{olsson2022}; whether it appears at all depends on properties of the training distribution such as burstiness and the number of rare classes~\citep{chan2022}, and it can fade with longer training~\citep{singh2023transient}.
-In our setting, every training prompt comes from a new system drawn from a continuous prior, so memorising systems in the weights is impossible and in-context learning is the only way to reduce the loss below the no-context error; we observe it in every run (Section~\ref{sec:training}).
+In language models in-context learning is linked to induction heads, which form abruptly during training~\citep{olsson2022}, and whether it appears depends on the training distribution~\citep{chan2022,singh2023transient}.
+In our setting every training prompt comes from a new system, so in-context learning is the only way to beat the no-context error; we observe it in every run (Section~\ref{sec:training}).
 
 \section{Setup}
 \label{sec:methods}
@@ -170,7 +167,7 @@ All methods are evaluated on the same test systems, snippets and query starts, s
 \label{sec:model}
 \paragraph{Tokens.}
 We follow \citet{garg2022} and feed real-valued states through a linear read-in rather than a vocabulary.
-The sequence is the $kL$ context states followed by the query states, each a token $(x,\dot x, f)\in\R^3$, where the flag $f=1$ marks the first state of each snippet and of the query and $f=0$ otherwise.
+The sequence is the $kL$ context states followed by the query states, each a token $(x,\dot x, c)\in\R^3$, where the flag $c=1$ marks the first state of each snippet and of the query and $c=0$ otherwise.
 The flag lets the model tell a new initial condition from a continuation.
 The longest sequence has $32\cdot 4 + 51 = 179$ tokens.
 
@@ -210,18 +207,18 @@ Its noise-free part is $G(\theta)\,s^{(i)}_0$ with $G = [I;\,M;\,\dots;\,M^{L-1}
 with $S = \sum_{i=1}^k \tilde y_i\tilde y_i^\top$.
 The context enters the posterior only through the $8\times8$ statistic $S$.
 We evaluate the posterior $w_g\propto p(\mathcal D\mid\theta_g)$ on a uniform $100\times100$ grid $\{\theta_g\}$ over the prior box (spacing 0.02 in $\omega$, 0.0045 in $\gamma$).
-Even at $k=32$ the posterior has an effective sample size $1/\sum_g w_g^2$ of at least 23 grid points on every test prompt, so the grid resolves it.
+Even at $k=32$ the posterior has an effective sample size $1/\sum_g w_g^2$ of at least 21 grid points on every test prompt, so the grid resolves it.
 The noisy query start is handled the same way: $\E[s_0\mid\tilde s_0] = \tilde s_0/(1+\sigma^2)$.
 
 \paragraph{Three forecasts from the posterior.}
 \begin{align}
 \text{Bayes (posterior predictive):}\quad & \hat s_t = \textstyle\sum_g w_g\, M(\theta_g)^t\,\E[s_0\mid\tilde s_0], \label{eq:bayes}\\
 \text{plug-in posterior mean:}\quad & \hat s_t = \Mbar^{\,t}\,\E[s_0\mid\tilde s_0],\qquad \Mbar = \textstyle\sum_g w_g\, M(\theta_g), \label{eq:plugin}\\
-\text{least squares:}\quad & \hat s_t = M(\hat\theta)^t\,\tilde s_0,\qquad \hat\theta = \arg\min_g \textstyle\sum_j \|\tilde y_j - M(\theta_g)\tilde x_j\|^2, \label{eq:ls}
+\text{least squares:}\quad & \hat s_t = M(\hat\theta)^t\,\tilde s_0,\qquad \hat\theta = \arg\min_g \textstyle\sum_j \|\tilde v_j - M(\theta_g)\tilde u_j\|^2, \label{eq:ls}
 \end{align}
-where in \eqref{eq:ls} $(\tilde x_j,\tilde y_j)$ runs over the $3k$ consecutive pairs of noisy states in the snippets.
+where in \eqref{eq:ls} $(\tilde u_j,\tilde v_j)$ runs over the $3k$ consecutive pairs of noisy states in the snippets.
 The posterior predictive \eqref{eq:bayes} is $\E[s_t\mid\text{prompt}]$, which minimises the expected squared error at every horizon among all forecasts that use the prompt; up to the grid it is the optimum, and no method can beat it in expectation.
-In an earlier version we used a simpler likelihood based on the one-step residuals in \eqref{eq:ls}; it ignores that consecutive pairs share a noisy state and was 10--50\% worse than \eqref{eq:lik} at $H=50$, which would have made the transformer look closer to optimal than it is.
+In an earlier version we used a simpler likelihood based on the one-step residuals in \eqref{eq:ls}; it ignores that consecutive pairs share a noisy state and was 6--67\% worse than \eqref{eq:lik} at step 50 for $k\ge1$ on the same test systems, which would have made the transformer look closer to optimal than it is.
 
 \subsection{Using the same snippets through weights or physics}
 \paragraph{Per-system LoRA.}
@@ -308,7 +305,7 @@ The validation loss falls from $0.042$ at step 200 to $0.025$ by step 1{,}000 an
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{error_vs_k.png}
-\caption{Squared forecast error against the noise-free trajectory at forecast steps 1, 10 and 50, versus the number of context snippets $k$ (log scale; 1{,}024 test systems per $k$, the same for all methods). ICL and LoRA: mean of 3 seeds with 95\% $t$-intervals across seeds. Other methods: 95\% $t$-intervals across test systems. At $k=0$ LoRA has nothing to adapt to and equals ICL.}
+\caption{Squared forecast error against the noise-free trajectory at forecast steps 1, 10 and 50, versus the number of context snippets $k$ (log scale; $k$ axis categorical, not to scale; 1{,}024 test systems per $k$, the same for all methods). ICL and LoRA: mean of 3 seeds with 95\% $t$-intervals across seeds. Other methods: 95\% $t$-intervals across test systems. At $k=0$ LoRA has nothing to adapt to and equals ICL.}
 \label{fig:error}
 \end{figure}
 Figure~\ref{fig:error} and Table~\ref{tab:main} compare all methods.
@@ -348,12 +345,12 @@ At $k=0$ the transformer's rollout ($0.457\pm0.090$) is indistinguishable from t
 The model's implied map at the query start is almost exactly affine (fit $R^2>0.9998$ at every $k$), so $\hat A_0$ is a faithful summary of what the model infers from the context.
 Its distance to the true map equals that of the posterior mean at $k\le1$ ($0.087$ vs.\ $0.082$ at $k=1$) but falls behind as $k$ grows: $1.5\times$ larger at $k=8$, $1.7\times$ at $k=16$ and $3.5\times$ at $k=32$, where it no longer improves (Fig.~\ref{fig:decomp}, bottom left).
 A small error in the map is invisible after one step but grows over 50 steps: rolling out $\hat A_0$ gives an error $2.7\times$ the plug-in's at $k=8$ and $12\times$ at $k=32$.
-The long-context gap is therefore an inference problem: the model does not use the extra snippets.
+This points to inference as the source of the long-context gap: beyond $k\approx16$ the model's map does not improve with more snippets.
 
 \textbf{(c) The rollout is not a fixed map.}
 After the first step the model's prediction depends on its own earlier predictions as well as the current state: the next state is no longer an affine function of the current state alone (affine-fit $R^2$ between $0.94$ and $0.99$ at $t\ge10$), and the dependence on the current state is far from $M$ ($\|\hat A_t-M\|_F$ between $0.6$ and $1.1$, against $0.03$--$0.2$ at $t=0$; bottom right).
 The model thus extrapolates from the recent trajectory rather than applying its inferred map, which it learned because training teacher-forces the query.
-For $k\ge2$ this extrapolation helps: the actual rollout is better than rolling out $\hat A_0$ (e.g.\ $0.050$ vs.\ $0.162$ at $k=32$), though still worse than the plug-in forecast.
+For $k\ge4$ this extrapolation helps: the actual rollout is better than rolling out $\hat A_0$ (e.g.\ $0.050$ vs.\ $0.162$ at $k=32$), though still worse than the plug-in forecast.
 \inprogress{Test this mechanism directly by intervening on earlier query tokens.}
 
 \subsection{Q3: context versus weights versus physics}
@@ -375,7 +372,7 @@ This matches the known difficulty of fitting PINNs when the physics residual and
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{parameters.png}
-\caption{\textbf{Left:} median relative error of parameter estimates (log scale; bars: 95\% bootstrap intervals); ICL estimates are read off the implied map $\hat A_0$. \textbf{Right:} $R^2$ of $\omega$ and $\gamma$ decoded from the transformer by a linear probe on the last layer (circles) and from its implied map (squares), with the Bayes ceiling (dashed), the best $R^2$ any function of the prompt can reach. Bars: 95\% $t$-intervals across seeds.}
+\caption{\textbf{Left:} median relative error of parameter estimates (log scale; bars: 95\% bootstrap intervals); ICL estimates are read off the implied map $\hat A_0$. \textbf{Right:} $R^2$ of $\omega$ and $\gamma$ decoded from the transformer by a linear probe on the last layer (circles) and from its implied map (squares), with the Bayes ceiling (dashed), the best $R^2$ any function of the prompt can reach. Values below $-0.1$ (the implied-map $\gamma$ for most $k$) fall outside the axis. Bars: 95\% $t$-intervals across seeds.}
 \label{fig:params}
 \end{figure}
 The prompt contains much more information about the frequency than about the damping (Fig.~\ref{fig:params}, dashed lines).
@@ -388,7 +385,7 @@ For $\gamma$ the probe $R^2$ is below $0.03$ at every layer and every $k$, even 
 The model's behaviour agrees with the probe.
 The damping read off its implied map $\hat A_0$ has $R^2\le0.07$ at every $k$ and is negative for most $k$, i.e.\ worse than always predicting the prior mean, whereas the Bayes posterior mean reaches $0.68$ at $k=8$ and $0.89$ at $k=32$; its median relative error stays between $0.30$ and $0.43$ for all $k$, against $0.11$ for Bayes at $k=32$.
 The frequency read off the same map reaches $R^2=0.99$ at $k=16$, close to the Bayes $0.995$.
-So the model does not merely store $\gamma$ in a form a linear probe misses; it does not use it.
+So the failure is not only that a linear probe misses $\gamma$: the one-step map the model applies at the query start does not reflect it either.
 This explains the results of Section~\ref{sec:q2}: the model infers the frequency well, which is all that matters for short contexts, but does not extract the damping when the context reveals it, and the damping matters more and more at long horizons as the forecast decays.
 A likely cause is the training objective: at $\Delta=0.1$ the per-step decay factor $e^{-\gamma\Delta}$ varies by less than $5\%$ across the whole prior, smaller than the noise in the one-step target ($\sigma=0.1$ for states of order 1), so it contributes little to the one-step loss even though it decides the 50-step forecast.
 \inprogress{Test this by training with multi-step targets and by MLP probes.}
@@ -401,8 +398,8 @@ The forecast horizon is a dial for how precisely a model must have inferred the 
 
 Second, the model infers what the training loss rewards.
 The frequency, which changes every one-step prediction, is inferred nearly as well as the prompt allows; the damping, which changes a one-step prediction by less than the observation noise, is not inferred even when 32 snippets determine it.
-In in-context linear regression every task parameter affects the per-example loss directly, so this failure mode does not arise there.
-It suggests the gap comes from the objective rather than the model's capacity, which training with multi-step targets will test.
+In in-context linear regression every task parameter affects the per-example loss directly, so we would not expect this failure mode there.
+We hypothesise that the gap comes from the objective rather than the model's capacity; training with multi-step targets will test this.
 The objective also has a cost for a perfect model: one-step training yields the plug-in forecast, which is $1.7\times$ worse than the posterior predictive at $k=0$, and the transformer matches the plug-in forecast there.
 
 Third, for this task the context is a better place for the snippets than the weights or a physics-informed fit.
@@ -412,6 +409,7 @@ Both alternatives are standard recipes that could be improved, so we read the co
 All methods receive the same snippets, query start and test systems, and LoRA starts from the same trained transformer, so each comparison changes one thing: where the information from the snippets is stored.
 The comparison is not symmetric in prior knowledge: the Bayes, least-squares and PINN estimators are given the correct equation \eqref{eq:ode}, while the transformer and LoRA must learn it from data.
 We have not tuned the transformer's size, learning rate or training length, and tuned LoRA and the PINN only lightly.
+Intervals for the transformer are across 3 seeds and those for the reference estimators are across test systems, so the two are not directly comparable; we compare methods by their means on the same test systems and will add paired intervals in the next version.
 
 \paragraph{Next steps.}
 \inprogress{(1) A nonlinear pendulum, $\ddot x + 2\gamma\dot x + (g/\ell)\sin x=0$, where the one-step map is nonlinear and the Bayes reference integrates the ODE per grid point.
@@ -427,18 +425,15 @@ We have not tuned the transformer's size, learning rate or training length, and 
 \bibitem[Akyürek et~al.(2025)]{akyurek2024ttt} E.~Akyürek, M.~Damani, A.~Zweiger, L.~Qiu, H.~Guo, J.~Pari, Y.~Kim, J.~Andreas. The surprising effectiveness of test-time training for few-shot learning. In \emph{ICML}, 2025.
 \bibitem[Alain and Bengio(2016)]{alain2016} G.~Alain, Y.~Bengio. Understanding intermediate layers using linear classifier probes. \emph{arXiv:1610.01644}, 2016.
 \bibitem[Ansari et~al.(2024)]{ansari2024} A.~F.~Ansari, L.~Stella, C.~Turkmen, et~al. Chronos: Learning the language of time series. \emph{TMLR}, 2024.
-\bibitem[Arora et~al.(2024)]{arora2024zoology} S.~Arora, S.~Eyuboglu, A.~Timalsina, I.~Johnson, M.~Poli, J.~Zou, A.~Rudra, C.~Ré. Zoology: Measuring and improving recall in efficient language models. In \emph{ICLR}, 2024.
 \bibitem[Bai et~al.(2023)]{bai2023} Y.~Bai, F.~Chen, H.~Wang, C.~Xiong, S.~Mei. Transformers as statisticians: Provable in-context learning with in-context algorithm selection. In \emph{NeurIPS}, 2023.
 \bibitem[Balim et~al.(2023)]{balim2023} H.~Balim, Z.~Du, S.~Oymak, N.~Ozay. Can transformers learn optimal filtering for unknown systems? \emph{IEEE Control Systems Letters}, 2023.
 \bibitem[Bengio et~al.(2015)]{bengio2015} S.~Bengio, O.~Vinyals, N.~Jaitly, N.~Shazeer. Scheduled sampling for sequence prediction with recurrent neural networks. In \emph{NeurIPS}, 2015.
-\bibitem[Bondaschi et~al.(2025)]{bondaschi2025} M.~Bondaschi et~al. From Markov to Laplace: How Mamba in-context learns Markov chains. \emph{arXiv}, 2025.
 \bibitem[Brunton et~al.(2016)]{brunton2016} S.~L.~Brunton, J.~L.~Proctor, J.~N.~Kutz. Discovering governing equations from data by sparse identification of nonlinear dynamical systems. \emph{PNAS}, 113(15):3932--3937, 2016.
 \bibitem[Chan et~al.(2022)]{chan2022} S.~C.~Y.~Chan, A.~Santoro, A.~K.~Lampinen, J.~X.~Wang, A.~Singh, P.~H.~Richemond, J.~McClelland, F.~Hill. Data distributional properties drive emergent in-context learning in transformers. In \emph{NeurIPS}, 2022.
 \bibitem[Daniels et~al.(2025)]{daniels2025} S.~Daniels, D.~Davis, D.~Gautam, W.~Liao, G.~Ranade, A.~Sahai. Decomposing prediction mechanisms for in-context recall. \emph{arXiv}, 2025.
 \bibitem[Das et~al.(2024)]{das2024} A.~Das, W.~Kong, R.~Sen, Y.~Zhou. A decoder-only foundation model for time-series forecasting. In \emph{ICML}, 2024.
 \bibitem[Fu et~al.(2024)]{fu2024} D.~Fu, T.-Q.~Chen, R.~Jia, V.~Sharan. Transformers learn to achieve second-order convergence rates for in-context linear regression. In \emph{NeurIPS}, 2024.
 \bibitem[Garg et~al.(2022)]{garg2022} S.~Garg, D.~Tsipras, P.~Liang, G.~Valiant. What can transformers learn in-context? A case study of simple function classes. In \emph{NeurIPS}, 2022.
-\bibitem[Gu and Dao(2023)]{gu2023mamba} A.~Gu, T.~Dao. Mamba: Linear-time sequence modeling with selective state spaces. \emph{arXiv:2312.00752}, 2023.
 \bibitem[Hewitt and Liang(2019)]{hewitt2019} J.~Hewitt, P.~Liang. Designing and interpreting probes with control tasks. In \emph{EMNLP}, 2019.
 \bibitem[Hu et~al.(2022)]{hu2021} E.~J.~Hu, Y.~Shen, P.~Wallis, Z.~Allen-Zhu, Y.~Li, S.~Wang, L.~Wang, W.~Chen. LoRA: Low-rank adaptation of large language models. In \emph{ICLR}, 2022.
 \bibitem[Krishnapriyan et~al.(2021)]{krishnapriyan2021} A.~S.~Krishnapriyan, A.~Gholami, S.~Zhe, R.~M.~Kirby, M.~W.~Mahoney. Characterizing possible failure modes in physics-informed neural networks. In \emph{NeurIPS}, 2021.
@@ -457,14 +452,12 @@ We have not tuned the transformer's size, learning rate or training length, and 
 \bibitem[Ross et~al.(2011)]{ross2011} S.~Ross, G.~Gordon, D.~Bagnell. A reduction of imitation learning and structured prediction to no-regret online learning. In \emph{AISTATS}, 2011.
 \bibitem[Shen et~al.(2024)]{shen2024} L.~Shen, A.~Mishra, D.~Khashabi. Position: Do pretrained transformers learn in-context by gradient descent? In \emph{ICML}, 2024.
 \bibitem[Singh et~al.(2023)]{singh2023transient} A.~K.~Singh, S.~C.~Y.~Chan, T.~Moskovitz, E.~Grant, A.~M.~Saxe, F.~Hill. The transient nature of emergent in-context learning in transformers. In \emph{NeurIPS}, 2023.
-\bibitem[Sun et~al.(2024)]{sun2024ttt} Y.~Sun, X.~Li, K.~Dalal, et~al. Learning to (learn at test time): RNNs with expressive hidden states. \emph{arXiv:2407.04620}, 2024.
 \bibitem[Venkatraman et~al.(2015)]{venkatraman2015} A.~Venkatraman, M.~Hebert, J.~A.~Bagnell. Improving multi-step prediction of learned time series models. In \emph{AAAI}, 2015.
 \bibitem[von Oswald et~al.(2023)]{vonoswald2023} J.~von Oswald, E.~Niklasson, E.~Randazzo, J.~Sacramento, A.~Mordvintsev, A.~Zhmoginov, M.~Vladymyrov. Transformers learn in-context by gradient descent. In \emph{ICML}, 2023.
 \bibitem[Wang et~al.(2021)]{wang2021pinn} S.~Wang, Y.~Teng, P.~Perdikaris. Understanding and mitigating gradient flow pathologies in physics-informed neural networks. \emph{SIAM J.\ Sci.\ Comput.}, 43(5):A3055--A3081, 2021.
-\bibitem[Wang et~al.(2025)]{wang2025} K.~A.~Wang, J.~Shi, E.~B.~Fox. Test-time regression: a unifying framework for designing sequence models with associative memory. \emph{JMLR}, 27(169), 2026.
+\bibitem[Wang et~al.(2026)]{wang2025} K.~A.~Wang, J.~Shi, E.~B.~Fox. Test-time regression: a unifying framework for designing sequence models with associative memory. \emph{JMLR}, 27(169), 2026.
 \bibitem[Xie et~al.(2022)]{xie2022} S.~M.~Xie, A.~Raghunathan, P.~Liang, T.~Ma. An explanation of in-context learning as implicit Bayesian inference. In \emph{ICLR}, 2022.
 \bibitem[Yang et~al.(2023)]{yang2023icon} L.~Yang, S.~Liu, T.~Meng, S.~J.~Osher. In-context operator learning with data prompts for differential equation problems. \emph{PNAS}, 120(39), 2023.
-\bibitem[Yang et~al.(2025)]{yang2025gdn} S.~Yang, J.~Kautz, A.~Hatamizadeh. Gated delta networks: Improving Mamba2 with delta rule. In \emph{ICLR}, 2025.
 \bibitem[Zhang and Gilpin(2025)]{zhang2025zeroshot} Y.~Zhang, W.~Gilpin. Zero-shot forecasting of chaotic systems. In \emph{ICLR}, 2025.
 \end{thebibliography}
 }

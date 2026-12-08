@@ -1,0 +1,8 @@
+k=  0  icl 0.4574  lora 0.4574  pinn 0.3145  ls 0.3731  bayes 0.2419  plugin 0.4201  map 0.3235
+k=  1  icl 0.2345  lora 0.5213  pinn 0.2561  ls 0.3782  bayes 0.1679  plugin 0.2164  map 0.2050
+k=  2  icl 0.1409  lora 0.4069  pinn 0.2290  ls 0.2034  bayes 0.0980  plugin 0.1102  map 0.1374
+k=  4  icl 0.1019  lora 0.6069  pinn 0.2763  ls 0.1360  bayes 0.0743  plugin 0.0778  map 0.1210
+k=  8  icl 0.0610  lora 0.6405  pinn 0.2627  ls 0.0475  bayes 0.0335  plugin 0.0344  map 0.0928
+k= 16  icl 0.0472  lora 0.6282  pinn 0.2729  ls 0.0391  bayes 0.0273  plugin 0.0277  map 0.0808
+k= 32  icl 0.0502  lora 0.4680  pinn 0.2482  ls 0.0233  bayes 0.0133  plugin 0.0135  map 0.1617
+exit 0, 703s

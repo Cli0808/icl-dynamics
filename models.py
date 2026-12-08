@@ -2,6 +2,7 @@ import argparse
 import copy
 import math
 import os
+import time
 
 import torch
 import torch.nn as nn
@@ -36,11 +37,17 @@ class ICLTransformer(nn.Module):
         self.read_out = nn.Linear(d, 2)
 
     def forward(self, x, hidden=False):
+        """hidden=True also returns the final (layer-normed) hidden state;
+        hidden="all" returns the residual stream after the embedding and after each block."""
         h = self.read_in(x) + self.pos(torch.arange(x.shape[1], device=x.device))
+        hs = [h]
         for b in self.blocks:
             h = b(h)
-        h = self.ln(h)
-        return (self.read_out(h), h) if hidden else self.read_out(h)
+            hs.append(h)
+        out = self.read_out(self.ln(h))
+        if hidden == "all":
+            return out, hs
+        return (out, self.ln(h)) if hidden else out
 
 
 def masked_mse(pred, y, m):
@@ -153,16 +160,41 @@ def ls_rollout(ctx, s0, H=HORIZON):
     return roll(Mg[best], s0, H)[:, 1:], om[best], ga[best]
 
 
-def bayes_rollout(ctx, s0, H=HORIZON, noise=NOISE):
-    """Posterior-mean forecast: average every grid system's rollout, weighted by likelihood."""
+def _loglik(ctx, Mg, noise):
+    """Exact log-likelihood of the snippets under each grid system. A snippet stacks
+    M^0 s, ..., M^{L-1} s with s ~ N(0, I), plus N(0, noise^2) noise, so it is a Gaussian
+    vector with covariance G G^T + noise^2 I, G = [I; M; ...; M^{L-1}]. The context enters
+    only through the (2L x 2L) second-moment matrix of the snippets."""
+    n, k, L, _ = ctx.shape
+    Mg = Mg.double()
+    P = [torch.eye(2, dtype=torch.float64).expand(len(Mg), 2, 2)]
+    for _ in range(L - 1):
+        P.append(Mg @ P[-1])
+    G = torch.cat(P, 1)
+    C = G @ G.transpose(1, 2) + noise**2 * torch.eye(2 * L, dtype=torch.float64)
+    y = ctx.double().reshape(n, k, 2 * L)
+    Syy = torch.einsum("nki,nkj->nij", y, y)
+    return -0.5 * torch.einsum("gij,nij->ng", torch.linalg.inv(C), Syy) - 0.5 * k * torch.linalg.slogdet(C)[1]
+
+
+def posterior(ctx, noise=NOISE):
+    """Exact grid posterior over (omega, gamma) under the uniform prior."""
     om, ga, Mg = _grid()
-    w = torch.softmax(-_residual(ctx, Mg) / (4 * noise**2), 1) if ctx.shape[1] else torch.full((len(s0), len(om)), 1 / len(om))
+    n = ctx.shape[0]
+    w = torch.softmax(_loglik(ctx, Mg, noise), 1).float() if ctx.shape[1] else torch.full((n, len(om)), 1 / len(om))
+    return w, om, ga, Mg
+
+
+def bayes_rollout(ctx, s0, H=HORIZON, noise=NOISE):
+    """Posterior-mean forecast E[s_t | context, noisy s0]: average every grid system's
+    rollout weighted by its posterior, started from E[s0 | noisy s0] = s0 / (1 + noise^2)."""
+    w, om, ga, Mg = posterior(ctx, noise)
     P, Pt = [], torch.eye(2).expand(len(om), 2, 2)
     for _ in range(H):
         Pt = Mg @ Pt
         P.append(Pt)
     Pbar = torch.einsum("ng,gtij->ntij", w, torch.stack(P, 1))
-    return torch.einsum("ntij,nj->nti", Pbar, s0), w @ om, w @ ga
+    return torch.einsum("ntij,nj->nti", Pbar, s0 / (1 + noise**2)), w @ om, w @ ga
 
 
 # ---- PINN: per-instance net x(t; x0, v0) with unknown omega, gamma ----
@@ -248,6 +280,7 @@ def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, eve
         b = make_batch(256, k, g=torch.Generator().manual_seed(10_000 + k))
         val.append(tokens(b["ctx"], b["q_obs"]))
     hist, run = dict(step=[], train=[], val=[]), []
+    t0 = time.time()
     for s in range(1, steps + 1):
         k = int(torch.randint(0, K_MAX + 1, (1,), generator=g))
         b = make_batch(batch, k, g=g)
@@ -264,9 +297,12 @@ def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, eve
             hist["train"].append(sum(run) / len(run))
             hist["val"].append(evaluate(model, val, dev))
             run = []
-            print(f"{s:>6}  train {hist['train'][-1]:.4f}  val {hist['val'][-1]:.4f}")
+            print(f"{s:>6}  train {hist['train'][-1]:.4f}  val {hist['val'][-1]:.4f}  {time.time() - t0:.0f}s")
     os.makedirs(out, exist_ok=True)
-    torch.save(dict(state=model.state_dict(), cfg=cfg, history=hist, seed=seed), f"{out}/icl_seed{seed}.pt")
+    meta = dict(seconds=time.time() - t0, device=torch.cuda.get_device_name() if dev == "cuda" else "cpu",
+                n_params=sum(p.numel() for p in model.parameters()), steps=steps, batch=batch, lr=lr)
+    torch.save(dict(state=model.state_dict(), cfg=cfg, history=hist, seed=seed, meta=meta), f"{out}/icl_seed{seed}.pt")
+    print(f"done in {meta['seconds']:.0f}s on {meta['device']}, {meta['n_params']} params")
 
 
 def load(path):

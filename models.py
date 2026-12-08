@@ -296,10 +296,10 @@ def evaluate(model, val, dev):
     return out
 
 
-def multistep_loss(model, ctx, q, R):
+def multistep_loss(model, ctx, q, R, dev):
     """MSE of an R-step rollout from the query start, with gradients through the fed-back predictions."""
     x, _, _ = tokens(ctx, q[:, :1])
-    x, preds = x.to(q.device), []
+    x, q, preds = x.to(dev), q.to(dev), []
     for _ in range(R):
         p = model(x)[:, -1]
         preds.append(p)
@@ -333,7 +333,7 @@ def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, eve
         x, y, m = (t.to(dev) for t in tokens(b["ctx"], b["q_obs"]))
         loss = masked_mse(model(x), y, m)
         if ms_steps:
-            loss = loss + ms_weight * multistep_loss(model, b["ctx"], b["q_obs"].to(dev), ms_steps)
+            loss = loss + ms_weight * multistep_loss(model, b["ctx"], b["q_obs"], ms_steps, dev)
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

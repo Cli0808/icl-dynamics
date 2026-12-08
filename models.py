@@ -66,6 +66,12 @@ def rollout(model, ctx, s0, H=HORIZON):
     return torch.stack(out, 1).cpu()
 
 
+def device():
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
 # ---- per-instance LoRA (all instances adapted in parallel, one adapter each) ----
 
 class LoRA(nn.Module):
@@ -86,8 +92,8 @@ def set_idx(model, idx):
             m.idx = idx
 
 
-def adapt_lora(model, ctx, steps=200, lr=1e-3, r=4, layers=("qkv", "proj")):
-    """Per-instance adapters. With k >= 2 the last snippet is held out and each
+def adapt_lora(model, ctx, steps=200, lr=1e-3, r=4, layers=("qkv", "proj"), holdout=True):
+    """Per-instance adapters. With holdout and k >= 2 the last snippet is held out and each
     instance keeps the adapter with the lowest held-out loss (step 0 = no adaptation)."""
     n, k, L, _ = ctx.shape
     dev = next(model.parameters()).device
@@ -99,7 +105,7 @@ def adapt_lora(model, ctx, steps=200, lr=1e-3, r=4, layers=("qkv", "proj")):
     if k == 0:
         set_idx(m, every)
         return m
-    hold = k >= 2
+    hold = holdout and k >= 2
     tr = ctx[:, : k - 1] if hold else ctx
     kt = tr.shape[1]
     x, y, msk = (t.to(dev) for t in tokens(torch.zeros(n * kt, 0, L, 2), tr.reshape(n * kt, L, 2)))
@@ -224,29 +230,50 @@ class BatchedPINN(nn.Module):
         return x, v, t
 
 
-def fit_pinn(ctx, s0, H=HORIZON, steps=3000, lr=3e-3, n_col=128, w_phys=1.0, p_query=0.75, dev="cpu"):
+def fit_pinn(ctx, s0, H=HORIZON, steps=3000, lr=3e-3, n_col=128, w_phys=1.0, p_query=0.75, dev="cpu",
+             identify=0.0, lr_theta=None, warmup=0.1):
+    """identify > 0: fit theta with physics points at the snippet starts for that fraction of
+    steps, then freeze it and put the physics points at the query start."""
     n, k, L, _ = ctx.shape
     ctx, s0 = ctx.to(dev), s0.to(dev)
     net = BatchedPINN(n).to(dev)
-    if k == 0:
-        net.log_omega.requires_grad_(False)
-        net.log_gamma.requires_grad_(False)
-    opt = torch.optim.Adam([p for p in net.parameters() if p.requires_grad], lr=lr)
+    theta = [net.log_omega, net.log_gamma]
+    weights = [p for name, p in net.named_parameters() if not name.startswith("log_")]
+    opt = torch.optim.Adam([dict(params=weights, lr=lr), dict(params=theta, lr=lr_theta or lr)])
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=lr / 30)
     td = (torch.arange(1, L, device=dev) * DT).repeat(k)[None, :, None].expand(n, -1, 1)
     ic = ctx[:, :, :1].expand(-1, -1, L - 1, -1).reshape(n, -1, 2)
     obs = ctx[:, :, 1:].reshape(n, -1, 2)
-    for _ in range(steps):
-        tc = torch.rand(n, n_col, 1, device=dev) * H * DT
-        icc = torch.where(torch.rand(n, n_col, 1, device=dev) < p_query,
-                          s0[:, None].expand(-1, n_col, -1), torch.randn(n, n_col, 2, device=dev))
+    t_warm, t_id = int(warmup * steps), int(identify * steps) if k else 0
+    two_phase = identify > 0
+
+    def residual(tc, icc):
         x, xt, tc = net.state(tc, icc)
         xtt = torch.autograd.grad(xt.sum(), tc, create_graph=True)[0]
         om, ga = net.log_omega.exp()[:, None, None], net.log_gamma.exp()[:, None, None]
-        loss = w_phys * ((xtt + 2 * ga * xt + om**2 * x) ** 2).mean()
+        return ((xtt + 2 * ga * xt + om**2 * x) ** 2).mean()
+
+    for it in range(steps):
+        learn_theta = k > 0 and (not two_phase or t_warm <= it < t_id)
+        for p in theta:
+            p.requires_grad_(learn_theta)
+        loss = 0.0
         if k > 0:
             xd, vd, _ = net.state(td.clone(), ic)
-            loss = loss + ((torch.cat([xd, vd], -1) - obs) ** 2).mean()
+            loss = ((torch.cat([xd, vd], -1) - obs) ** 2).mean()
+        if not two_phase:
+            tc = torch.rand(n, n_col, 1, device=dev) * H * DT
+            icc = torch.where(torch.rand(n, n_col, 1, device=dev) < p_query,
+                              s0[:, None].expand(-1, n_col, -1), torch.randn(n, n_col, 2, device=dev))
+            loss = loss + w_phys * residual(tc, icc)
+        elif it < t_id:
+            if it >= t_warm:
+                pick = torch.randint(0, k, (n, n_col, 1), device=dev).expand(-1, -1, 2)
+                tc = torch.rand(n, n_col, 1, device=dev) * (L - 1) * DT
+                loss = loss + w_phys * residual(tc, torch.gather(ctx[:, :, 0], 1, pick))
+        else:
+            tc = torch.rand(n, n_col, 1, device=dev) * H * DT
+            loss = loss + w_phys * residual(tc, s0[:, None].expand(-1, n_col, -1))
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -258,17 +285,32 @@ def fit_pinn(ctx, s0, H=HORIZON, steps=3000, lr=3e-3, n_col=128, w_phys=1.0, p_q
 
 # ---- training the ICL transformer ----
 
+VAL_KS = (0, 2, 8, 16, K_MAX)
+
+
 def evaluate(model, val, dev):
     model.eval()
     with torch.no_grad():
-        out = sum(masked_mse(model(x.to(dev)), y.to(dev), m.to(dev)).item() for x, y, m in val) / len(val)
+        out = [masked_mse(model(x.to(dev)), y.to(dev), m.to(dev)).item() for x, y, m in val]
     model.train()
     return out
 
 
-def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, every=200, out="ckpts"):
+def multistep_loss(model, ctx, q, R, dev):
+    """MSE of an R-step rollout from the query start, with gradients through the fed-back predictions."""
+    x, _, _ = tokens(ctx, q[:, :1])
+    x, q, preds = x.to(dev), q.to(dev), []
+    for _ in range(R):
+        p = model(x)[:, -1]
+        preds.append(p)
+        x = torch.cat([x, F.pad(p, (0, 1))[:, None]], 1)
+    return ((torch.stack(preds, 1) - q[:, 1:R + 1]) ** 2).mean()
+
+
+def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, every=200, out="ckpts",
+          k_dist="uniform", ms_steps=0, ms_weight=1.0):
     torch.manual_seed(seed)
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dev = device()
     g = torch.Generator().manual_seed(seed)
     cfg = dict(d=d, layers=layers, heads=heads)
     model = ICLTransformer(**cfg).to(dev)
@@ -276,16 +318,22 @@ def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, eve
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1, s / 500) * 0.5 * (1 + math.cos(math.pi * s / steps)))
     val = []
-    for k in (0, 2, 8, K_MAX):
+    for k in VAL_KS:
         b = make_batch(256, k, g=torch.Generator().manual_seed(10_000 + k))
         val.append(tokens(b["ctx"], b["q_obs"]))
-    hist, run = dict(step=[], train=[], val=[]), []
+    kw = torch.arange(1, K_MAX + 2).float()
+    hist, run = dict(step=[], train=[], val=[], val_k=[], val_ks=list(VAL_KS)), []
     t0 = time.time()
     for s in range(1, steps + 1):
-        k = int(torch.randint(0, K_MAX + 1, (1,), generator=g))
+        if k_dist == "uniform":
+            k = int(torch.randint(0, K_MAX + 1, (1,), generator=g))
+        else:
+            k = int(torch.multinomial(kw, 1, generator=g))
         b = make_batch(batch, k, g=g)
         x, y, m = (t.to(dev) for t in tokens(b["ctx"], b["q_obs"]))
         loss = masked_mse(model(x), y, m)
+        if ms_steps:
+            loss = loss + ms_weight * multistep_loss(model, b["ctx"], b["q_obs"], ms_steps, dev)
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -295,12 +343,16 @@ def train(seed=0, steps=20_000, batch=64, lr=3e-4, d=128, layers=4, heads=4, eve
         if s % every == 0:
             hist["step"].append(s)
             hist["train"].append(sum(run) / len(run))
-            hist["val"].append(evaluate(model, val, dev))
+            vk = evaluate(model, val, dev)
+            hist["val_k"].append(vk)
+            hist["val"].append(sum(vk) / len(vk))
             run = []
-            print(f"{s:>6}  train {hist['train'][-1]:.4f}  val {hist['val'][-1]:.4f}  {time.time() - t0:.0f}s")
+            print(f"{s:>6}  train {hist['train'][-1]:.4f}  val {hist['val'][-1]:.4f}  "
+                  + " ".join(f"k{k}={v:.4f}" for k, v in zip(VAL_KS, vk)) + f"  {time.time() - t0:.0f}s", flush=True)
     os.makedirs(out, exist_ok=True)
-    meta = dict(seconds=time.time() - t0, device=torch.cuda.get_device_name() if dev == "cuda" else "cpu",
-                n_params=sum(p.numel() for p in model.parameters()), steps=steps, batch=batch, lr=lr)
+    meta = dict(seconds=time.time() - t0, device=torch.cuda.get_device_name() if dev == "cuda" else dev,
+                n_params=sum(p.numel() for p in model.parameters()), steps=steps, batch=batch, lr=lr,
+                k_dist=k_dist, ms_steps=ms_steps, ms_weight=ms_weight, noise=NOISE)
     torch.save(dict(state=model.state_dict(), cfg=cfg, history=hist, seed=seed, meta=meta), f"{out}/icl_seed{seed}.pt")
     print(f"done in {meta['seconds']:.0f}s on {meta['device']}, {meta['n_params']} params")
 
@@ -322,4 +374,7 @@ if __name__ == "__main__":
     p.add_argument("--layers", type=int, default=4)
     p.add_argument("--heads", type=int, default=4)
     p.add_argument("--out", default="ckpts")
+    p.add_argument("--k_dist", default="uniform", choices=["uniform", "linear"], help="linear: P(k) ~ k + 1")
+    p.add_argument("--ms_steps", type=int, default=0, help="steps in the multi-step loss (0 = off)")
+    p.add_argument("--ms_weight", type=float, default=1.0)
     train(**vars(p.parse_args()))

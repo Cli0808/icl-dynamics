@@ -1,3 +1,5 @@
+import os
+
 import torch
 
 DT = 0.1
@@ -5,7 +7,7 @@ OMEGA = (1.0, 3.0)
 GAMMA = (0.05, 0.5)
 SNIP_LEN = 4
 HORIZON = 50
-NOISE = 0.1
+NOISE = float(os.environ.get("ICL_NOISE", 0.1))
 K_MAX = 32
 
 

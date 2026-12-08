@@ -1,0 +1,12 @@
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{ICL / Bayes error, step 50} & \multicolumn{3}{c}{$\gamma$ $R^2$ from map (Bayes)}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+$k$ & 8 & 16 & 32 & 8 & 16 & 32\\
+\midrule
+as V1 (retrained) & 1.82 & 1.73 & 3.79 & 0.47 (0.68) & 0.62 (0.80) & 0.27 (0.89)\\
+$P(k)\propto k{+}1$ & 1.88 & 1.68 & 2.97 & 0.50 (0.68) & 0.62 (0.80) & 0.40 (0.89)\\
++ 10-step loss & 3.43 & 3.81 & 10.27 & 0.13 (0.68) & 0.29 (0.80) & $-$1.40 (0.89)\\
+$\sigma=0.05$ & 3.11 & 2.85 & 17.17 & 0.70 (0.89) & 0.79 (0.94) & 0.03 (0.97)\\
+\bottomrule
+\end{tabular}

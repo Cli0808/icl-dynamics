@@ -1,5 +1,7 @@
-"""Tune LoRA and the PINN on validation systems by forecast MSE over the full horizon."""
+"""Tune LoRA and the PINN on validation systems by forecast MSE over the full horizon.
+LoRA error is averaged over all the given transformer checkpoints."""
 import argparse
+import glob
 import itertools
 import json
 import os
@@ -21,18 +23,17 @@ def grid(space):
 
 def main(args):
     dev = device()
-    model, _ = load(args.ckpt)
-    model.to(dev)
+    models = [load(p)[0].to(dev) for p in sorted(glob.glob(args.ckpts))]
     val = {k: make_batch(args.n, k, g=torch.Generator().manual_seed(31_337 + k)) for k in args.ks}
     mse = lambda pred, b, n: ((pred - b["q_true"][:n, 1:]) ** 2).mean().item()
-    out = dict(ckpt=args.ckpt, n=args.n, n_pinn=args.n_pinn, ks=args.ks, lora_runs=[], pinn_runs=[])
+    out = dict(ckpts=sorted(glob.glob(args.ckpts)), n=args.n, n_pinn=args.n_pinn, ks=args.ks, lora_runs=[], pinn_runs=[])
 
     for cfg in grid(LORA):
         t0 = time.time()
         torch.manual_seed(0)
-        e = [mse(rollout(adapt_lora(model, b["ctx"], cfg["steps"], cfg["lr"], cfg["r"], LORA_LAYERS[cfg["layers"]],
-                                    bool(cfg["holdout"])), b["ctx"][:, :0], b["q_obs"][:, 0], HORIZON), b, args.n)
-             for b in val.values()]
+        e = [sum(mse(rollout(adapt_lora(m, b["ctx"], cfg["steps"], cfg["lr"], cfg["r"], LORA_LAYERS[cfg["layers"]],
+                                        bool(cfg["holdout"])), b["ctx"][:, :0], b["q_obs"][:, 0], HORIZON), b, args.n)
+                 for m in models) / len(models) for b in val.values()]
         out["lora_runs"].append(dict(cfg=cfg, mse=sum(e) / len(e), per_k=e))
         print("lora", cfg, f"{out['lora_runs'][-1]['mse']:.4f}  {time.time() - t0:.0f}s", flush=True)
 
@@ -56,7 +57,7 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--ckpt", default="ckpts/icl_seed0.pt")
+    p.add_argument("--ckpts", default="ckpts/icl_seed*.pt")
     p.add_argument("--n", type=int, default=256)
     p.add_argument("--n_pinn", type=int, default=64)
     p.add_argument("--ks", type=int, nargs="+", default=[2, 8, 32])

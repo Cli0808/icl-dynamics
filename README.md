@@ -37,7 +37,7 @@ All numbers are deterministic on CPU; on a GPU, LoRA and PINN can vary slightly 
 
 ```
 python analysis.py --skip lora pinn --out results/v2_reanalysis      # v1 checkpoints, fixed implied map
-python sweep.py --out results/sweep.json                             # tune LoRA and the PINN on validation systems
+python sweep.py --ckpts ckpts/icl_seed0.pt --out results/sweep.json      # tune LoRA and the PINN on validation systems
 python analysis.py --sweep results/sweep.json --out results/v2_tuned
 python models.py --seed 0 --out ckpts/uniform                         # v1 setting, per-k validation curves
 python models.py --seed 0 --k_dist linear --out ckpts/klinear         # P(k) ~ k + 1
@@ -53,9 +53,9 @@ Changes from v1:
 - LoRA and the PINN are now seeded; in v1 their initialisation changed between runs.
 - Defaults reproduce v1 training exactly, and v1's transformer, Bayes, best-fit, plug-in, map and probe numbers.
 
-## Final ablations
+## Final experiments
 
-Section 4 of `colab_v2.ipynb`. The baseline is `v2_uniform` (d=128, 4 layers, 20k steps).
+`colab_v2.ipynb` reruns everything with 5 seeds (0-4) into `results/v3_*`: the base model, the tuned LoRA/PINN evaluation, the training variants and these ablations against the base model:
 
 ```
 python models.py --seed 0 --d 64 --layers 2 --out ckpts/d64_l2
@@ -64,6 +64,7 @@ python models.py --seed 0 --steps 40000 --out ckpts/steps40k
 python models.py --seed 0 --ms_steps 3 --ms_weight 0.1 --out ckpts/ms3_w01
 ```
 
-Seeds 0-2 each, analysed as above into `results/v3_<name>`. `report/make_tables.py` writes `table_ablations.tex` from whichever of these exist.
-
-The probe now runs the model in chunks of 256 prompts and keeps only the query-start token, so the d=256 model fits in memory; results are unchanged.
+Changes:
+- `sweep.py` takes `--ckpts` and tunes LoRA on its validation error averaged over all the given seeds (it used seed 0 only).
+- `report/make_tables.py` reads `results/v3_*` by default (`python make_tables.py v2` reproduces the v2 tables) and writes `table_ablations.tex` from whichever ablations exist.
+- The probe runs the model in chunks of 256 prompts and keeps only the query-start token, so the d=256 model fits in memory; results are unchanged.

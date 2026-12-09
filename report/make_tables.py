@@ -1,10 +1,12 @@
-"""Write the report tables from results/v2_*/ and results/v3_*/results.json."""
+"""Write the report tables from results/<prefix>_*/results.json (prefix v3 by default; v2 for the v2 report)."""
 import json
 import os
+import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 load = lambda name: json.load(open(os.path.join(here, "..", "results", name, "results.json")))
-r = load("v2_tuned")
+P = sys.argv[1] if len(sys.argv) > 1 else "v3"
+r = load(f"{P}_tuned")
 ks = r["ks"]
 
 
@@ -44,8 +46,8 @@ for key, name in pairs:
 write("table_paired.tex", lines + [r"\bottomrule", r"\end{tabular}"])
 
 # training variants
-variants = [("v2_uniform", "as V1 (retrained)"), ("v2_klinear", r"$P(k)\propto k{+}1$"),
-            ("v2_ms10", "+ 10-step loss"), ("v2_noise005", r"$\sigma=0.05$")]
+variants = [(f"{P}_uniform", "as V1 (retrained)"), (f"{P}_klinear", r"$P(k)\propto k{+}1$"),
+            (f"{P}_ms10", "+ 10-step loss"), (f"{P}_noise005", r"$\sigma=0.05$")]
 show = [8, 16, 32]
 lines = [r"\begin{tabular}{@{}l" + "c" * (2 * len(show)) + "@{}}", r"\toprule",
          r" & \multicolumn{%d}{c}{ICL / Bayes error, step 50} & \multicolumn{%d}{c}{$\gamma$ $R^2$ from map (Bayes)}\\" % (len(show), len(show)),
@@ -60,7 +62,7 @@ for name, label in variants:
 write("table_variants.tex", lines + [r"\bottomrule", r"\end{tabular}"])
 
 # final ablations (rows whose results exist)
-ablations = [("v2_uniform", "$d$=128, 4 layers (base)"), ("v3_d64_l2", "$d$=64, 2 layers"),
+ablations = [(f"{P}_uniform", "$d$=128, 4 layers (base)"), ("v3_d64_l2", "$d$=64, 2 layers"),
              ("v3_d256_l8", "$d$=256, 8 layers"), ("v3_steps40k", "40k steps"), ("v3_ms3_w01", "+ 3-step loss ($w$=0.1)")]
 ablations = [a for a in ablations if os.path.exists(os.path.join(here, "..", "results", a[0], "results.json"))]
 lines = [r"\begin{tabular}{@{}lr" + "c" * (2 * len(show)) + "@{}}", r"\toprule",

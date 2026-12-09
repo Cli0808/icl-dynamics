@@ -63,7 +63,8 @@ write("table_variants.tex", lines + [r"\bottomrule", r"\end{tabular}"])
 
 # final ablations (rows whose results exist)
 ablations = [(f"{P}_uniform", "$d$=128, 4 layers (base)"), ("v3_d64_l2", "$d$=64, 2 layers"),
-             ("v3_d256_l8", "$d$=256, 8 layers"), ("v3_steps40k", "40k steps"), ("v3_ms3_w01", "+ 3-step loss ($w$=0.1)")]
+             ("v3_d256_l8", "$d$=256, 8 layers"), ("v3_steps40k", "40k steps"), ("v3_ms3_w01", "+ 3-step loss ($w$=0.1)"),
+             ("v3_d256_l8_40k", "$d$=256, 8 layers, 40k steps")]
 ablations = [a for a in ablations if os.path.exists(os.path.join(here, "..", "results", a[0], "results.json"))]
 lines = [r"\begin{tabular}{@{}lr" + "c" * (2 * len(show)) + "@{}}", r"\toprule",
          r" & & \multicolumn{%d}{c}{ICL / Bayes error, step 50} & \multicolumn{%d}{c}{$\gamma$ $R^2$ from map (Bayes)}\\" % (len(show), len(show)),

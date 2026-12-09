@@ -62,6 +62,7 @@ python models.py --seed 0 --d 64 --layers 2 --out ckpts/d64_l2
 python models.py --seed 0 --d 256 --layers 8 --heads 8 --out ckpts/d256_l8
 python models.py --seed 0 --steps 40000 --out ckpts/steps40k
 python models.py --seed 0 --ms_steps 3 --ms_weight 0.1 --out ckpts/ms3_w01
+python models.py --seed 0 --d 256 --layers 8 --heads 8 --steps 40000 --out ckpts/d256_l8_40k
 ```
 
 Changes:

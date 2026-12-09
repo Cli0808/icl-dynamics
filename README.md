@@ -52,3 +52,18 @@ Changes from v1:
 - New outputs: `damping_swap.png` (forecasts from the map's (omega, gamma) with one replaced by the truth), `trajectories.png`, per-k validation curves, and paired differences between methods in `results.json`.
 - LoRA and the PINN are now seeded; in v1 their initialisation changed between runs.
 - Defaults reproduce v1 training exactly, and v1's transformer, Bayes, best-fit, plug-in, map and probe numbers.
+
+## Final ablations
+
+Section 4 of `colab_v2.ipynb`. The baseline is `v2_uniform` (d=128, 4 layers, 20k steps).
+
+```
+python models.py --seed 0 --d 64 --layers 2 --out ckpts/d64_l2
+python models.py --seed 0 --d 256 --layers 8 --heads 8 --out ckpts/d256_l8
+python models.py --seed 0 --steps 40000 --out ckpts/steps40k
+python models.py --seed 0 --ms_steps 3 --ms_weight 0.1 --out ckpts/ms3_w01
+```
+
+Seeds 0-2 each, analysed as above into `results/v3_<name>`. `report/make_tables.py` writes `table_ablations.tex` from whichever of these exist.
+
+The probe now runs the model in chunks of 256 prompts and keeps only the query-start token, so the d=256 model fits in memory; results are unchanged.

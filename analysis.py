@@ -112,7 +112,8 @@ def probe(model, k, n=2048, lam=1e-2, seed=0):
     dev = next(model.parameters()).device
     b = make_batch(n, k, g=torch.Generator().manual_seed(50_000 + seed * 100 + k))
     x, _, _ = tokens(b["ctx"], b["q_obs"][:, :1])
-    _, hs = model(x.to(dev), hidden="all")
+    hs = [torch.cat(z) for z in zip(*([h[:, -1].cpu() for h in model(c.to(dev), hidden="all")[1]]
+                                      for c in x.split(256)))]
     y = torch.stack([b["omega"], b["gamma"]], 1)
     tr, te = slice(0, 3 * n // 4), slice(3 * n // 4, n)
 
@@ -121,8 +122,7 @@ def probe(model, k, n=2048, lam=1e-2, seed=0):
 
     out = []
     for h in hs:
-        X = h[:, -1].cpu()
-        X = torch.cat([(X - X[tr].mean(0)) / (X[tr].std(0) + 1e-6), torch.ones(n, 1)], 1)
+        X = torch.cat([(h - h[tr].mean(0)) / (h[tr].std(0) + 1e-6), torch.ones(n, 1)], 1)
         W = torch.linalg.solve(X[tr].T @ X[tr] + lam * torch.eye(X.shape[1]), X[tr].T @ y[tr])
         out.append(r2(X[te] @ W))
     w, om, ga, _ = posterior(b["ctx"])

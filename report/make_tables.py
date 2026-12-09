@@ -1,4 +1,4 @@
-"""Write the report tables from results/v2_*/results.json."""
+"""Write the report tables from results/v2_*/ and results/v3_*/results.json."""
 import json
 import os
 
@@ -58,3 +58,20 @@ for name, label in variants:
          for k in show]
     lines.append(label + " & " + " & ".join(f"{x:.2f}" for x in ratio) + " & " + " & ".join(g) + r"\\")
 write("table_variants.tex", lines + [r"\bottomrule", r"\end{tabular}"])
+
+# final ablations (rows whose results exist)
+ablations = [("v2_uniform", "$d$=128, 4 layers (base)"), ("v3_d64_l2", "$d$=64, 2 layers"),
+             ("v3_d256_l8", "$d$=256, 8 layers"), ("v3_steps40k", "40k steps"), ("v3_ms3_w01", "+ 3-step loss ($w$=0.1)")]
+ablations = [a for a in ablations if os.path.exists(os.path.join(here, "..", "results", a[0], "results.json"))]
+lines = [r"\begin{tabular}{@{}lr" + "c" * (2 * len(show)) + "@{}}", r"\toprule",
+         r" & & \multicolumn{%d}{c}{ICL / Bayes error, step 50} & \multicolumn{%d}{c}{$\gamma$ $R^2$ from map (Bayes)}\\" % (len(show), len(show)),
+         r"\cmidrule(lr){3-%d}\cmidrule(l){%d-%d}" % (len(show) + 2, len(show) + 3, 2 * len(show) + 2),
+         "$k$ & Params & " + " & ".join(map(str, show * 2)) + r"\\", r"\midrule"]
+for name, label in ablations:
+    v = load(name)
+    ratio = [v["error"]["icl"][str(k)]["50"][0] / v["error"]["bayes"][str(k)]["50"][0] for k in show]
+    g = [f"{v['theta_r2']['icl'][str(k)]['mean'][1]:.2f} ({v['theta_r2']['bayes'][str(k)]['mean'][1]:.2f})".replace("-", "$-$")
+         for k in show]
+    p = f"{v['training'][0]['n_params'] / 1e6:.2f}M"
+    lines.append(label + " & " + p + " & " + " & ".join(f"{x:.2f}" for x in ratio) + " & " + " & ".join(g) + r"\\")
+write("table_ablations.tex", lines + [r"\bottomrule", r"\end{tabular}"])
